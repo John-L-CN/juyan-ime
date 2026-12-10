@@ -80,6 +80,9 @@ struct Args {
     /// 打印「本机会话 / 自动弹出可用性」诊断后退出
     #[arg(long)]
     diagnose: bool,
+    /// 列出手柄设备与能力（排查"手柄没反应"）后退出
+    #[arg(long)]
+    list_inputs: bool,
     /// 窗口尺寸策略：wheel（小窗只包住轮盘）/ screen（全屏）
     #[arg(long)]
     fit: Option<String>,
@@ -156,6 +159,11 @@ fn main() -> Result<()> {
         (w, h) = (1280, 720);
     }
     let rotation = Rotation::parse(cfg.window.rotation).unwrap_or(Rotation::R0);
+
+    if args.list_inputs {
+        juyan_ime::input::gamepad::print_inputs();
+        return Ok(());
+    }
 
     if args.diagnose {
         let p = focus::probe::probe();
@@ -558,7 +566,7 @@ mod gui {
 
     use anyhow::{Context, Result};
     use winit::application::ApplicationHandler;
-    use winit::dpi::LogicalSize;
+    use winit::dpi::PhysicalSize;
     use winit::event::{ElementState, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
     use winit::keyboard::{Key, NamedKey};
@@ -612,6 +620,8 @@ mod gui {
             surface: None,
             context: None,
             dirty: true,
+            exit_requested: false,
+            modifiers: winit::keyboard::ModifiersState::empty(),
             screenshot: args.screenshot.clone(),
         };
         event_loop.run_app(&mut app).context("事件循环异常退出")?;
@@ -634,6 +644,8 @@ mod gui {
         surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
         context: Option<softbuffer::Context<Arc<Window>>>,
         dirty: bool,
+        exit_requested: bool,
+        modifiers: winit::keyboard::ModifiersState,
         screenshot: Option<PathBuf>,
     }
 
@@ -688,12 +700,31 @@ mod gui {
             let Ok(mut buffer) = surface.buffer_mut() else {
                 return;
             };
-            let pixels = rotated
-                .data()
-                .chunks_exact(4)
-                .map(|p| ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | (p[2] as u32));
-            for (dst, src) in buffer.iter_mut().zip(pixels) {
-                *dst = src;
+            // 先把整块缓冲刷成不透明黑：任何未覆盖区域都不会是未初始化内存（花屏根因）
+            for px in buffer.iter_mut() {
+                *px = 0x0000_0000;
+            }
+            let bw = size.width as usize;
+            let bh = size.height as usize;
+            let (sw, sh) = (rotated.width() as usize, rotated.height() as usize);
+            let src = rotated.data();
+            if (sw, sh) == (bw, bh) {
+                for (i, dst) in buffer.iter_mut().enumerate() {
+                    let s = i * 4;
+                    *dst = ((src[s] as u32) << 16) | ((src[s + 1] as u32) << 8) | src[s + 2] as u32;
+                }
+            } else if sw > 0 && sh > 0 && bw > 0 && bh > 0 {
+                // 尺寸不一致（缩放因子变化 / 合成器改了尺寸）时按最近邻贴合，绝不留脏区
+                for y in 0..bh {
+                    let sy = (y * sh / bh).min(sh - 1);
+                    for x in 0..bw {
+                        let sx = (x * sw / bw).min(sw - 1);
+                        let s = (sy * sw + sx) * 4;
+                        buffer[y * bw + x] = ((src[s] as u32) << 16)
+                            | ((src[s + 1] as u32) << 8)
+                            | src[s + 2] as u32;
+                    }
+                }
             }
             let _ = buffer.present();
         }
@@ -704,7 +735,10 @@ mod gui {
                 RawInput::Cell(s) => UiEvent::Cell(s),
                 RawInput::Action(a) => UiEvent::Action(a),
                 RawInput::Stick { x, y } => UiEvent::Stick { x, y },
-                RawInput::Quit => return,
+                RawInput::Quit => {
+                    self.exit_requested = true;
+                    return;
+                }
             };
             let engine = self.engine.as_ref();
             let fx = self.state.handle(ev, engine);
@@ -717,11 +751,13 @@ mod gui {
             if self.window.is_some() {
                 return;
             }
+            // 关键：用**物理像素**指定尺寸。LogicalSize 会被缩放因子放大，
+            // 导致窗口比 Pixmap 大，未写入的区域就是"花屏"。
             let mut attrs = Window::default_attributes()
                 .with_title(self.cfg.window.title.clone())
-                .with_inner_size(LogicalSize::new(
-                    self.layout.logical_w as f64,
-                    self.layout.logical_h as f64,
+                .with_inner_size(PhysicalSize::new(
+                    self.layout.logical_w,
+                    self.layout.logical_h,
                 ))
                 // 不主动抢焦点 + 覆盖重定向 + Dock 类型：轮盘弹出不打断目标输入框
                 .with_active(false)
@@ -781,6 +817,18 @@ mod gui {
         fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
             match event {
                 WindowEvent::CloseRequested => el.exit(),
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    if let Some(win) = self.window.as_ref() {
+                        let size = win.inner_size();
+                        self.layout = build_layout(
+                            &self.cfg,
+                            size.width.max(1),
+                            size.height.max(1),
+                            self.rotation,
+                        );
+                    }
+                    self.dirty = true;
+                }
                 WindowEvent::Resized(size) => {
                     self.layout = build_layout(
                         &self.cfg,
@@ -796,11 +844,22 @@ mod gui {
                         self.dirty = false;
                     }
                 }
+                WindowEvent::ModifiersChanged(mods) => {
+                    self.modifiers = mods.state();
+                }
                 WindowEvent::KeyboardInput { event, .. } => {
                     let Some(key) = map_key(&event.logical_key) else {
                         return;
                     };
                     if event.state == ElementState::Pressed {
+                        // Ctrl+Q 退出（无边框叠加层没有关闭按钮）
+                        if self.modifiers.control_key()
+                            && matches!(key, keyboard::KeyId::Other)
+                            && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("q"))
+                        {
+                            self.exit_requested = true;
+                            return;
+                        }
                         if let Some(fev) = keyboard::focus_flags(key) {
                             // F9/F10/F11：模拟 FocusWatcher 的 Show/Hide/CommitReady
                             self.focus.trigger().send(fev);
@@ -820,6 +879,10 @@ mod gui {
         }
 
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            if self.exit_requested {
+                el.exit();
+                return;
+            }
             while let Ok(raw) = self.rx.try_recv() {
                 self.handle_raw(raw);
             }

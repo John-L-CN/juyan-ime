@@ -53,13 +53,19 @@ impl Theme {
         self.fill((255, 255, 255), 0.10)
     }
     pub fn petal(&self) -> Color {
-        self.fill((12, 16, 24), 0.72)
+        // 深色底 + 高 alpha：白色背景下也能看清轮廓与文字
+        self.fill((10, 14, 20), 0.88)
+    }
+
+    /// 花瓣外圈投影（白底上区分轮廓的关键）
+    pub fn petal_shadow(&self) -> Color {
+        self.fill((0, 0, 0), 0.45)
     }
     pub fn petal_active(&self) -> Color {
         self.fill((245, 185, 66), 0.10)
     }
     pub fn hairline(&self) -> Color {
-        self.fill((255, 255, 255), 0.30)
+        self.fill((255, 255, 255), 0.26)
     }
     pub fn cell_on(&self) -> Color {
         self.fill((255, 255, 255), 0.10)
@@ -68,7 +74,7 @@ impl Theme {
         self.fill((255, 255, 255), 0.06)
     }
     pub fn cell_off(&self) -> Color {
-        self.fill((255, 255, 255), 0.025)
+        self.fill((255, 255, 255), 0.05)
     }
     pub fn accent(&self) -> Color {
         self.fill((245, 185, 66), 0.95)
@@ -80,13 +86,13 @@ impl Theme {
         self.fill((55, 224, 255), 0.85)
     }
     pub fn text_primary(&self) -> Color {
-        self.text((242, 246, 252), 0.95)
+        self.text((248, 250, 255), 0.98)
     }
     pub fn text_dim(&self) -> Color {
-        self.text((168, 180, 196), 0.80)
+        self.text((196, 206, 220), 0.88)
     }
     pub fn text_faint(&self) -> Color {
-        self.text((120, 132, 148), 0.70)
+        self.text((168, 180, 196), 0.72)
     }
 }
 
@@ -436,6 +442,7 @@ fn draw_wheel(
         if glow && active {
             fill_circle(px, petal.center, petal.r * 1.25, theme.accent_soft());
         }
+        fill_circle(px, petal.center, petal.r * 1.05, theme.petal_shadow());
         fill_circle(px, petal.center, petal.r, theme.petal());
         stroke_circle(
             px,
@@ -450,25 +457,35 @@ fn draw_wheel(
         );
     }
 
-    // 方向标签：放在「花瓣内缘与中心圆之间」的环缝里，永远在轮盘内部，不会被窗口裁掉
+    // 方向标签：放在「花瓣内缘与中心圆之间」的环缝里，自带小底片，白底/深底都可读
     let label_size = (wheel.petals[0].r * 0.20).max(7.0);
     for petal in wheel.petals.iter() {
         let active = petal.lobe == state.active_lobe;
         let rad = petal.angle_deg.to_radians();
-        let dist = (wheel.ring_r - petal.r - label_size * 0.9).max(wheel.hub_r + label_size * 0.7);
+        let dist = (wheel.ring_r - petal.r - label_size * 1.15).max(wheel.hub_r + label_size * 0.8);
+        let pos = Point::new(
+            wheel.center.x + rad.sin() * dist,
+            wheel.center.y - rad.cos() * dist,
+        );
+        let text = petal.lobe.short();
+        let tw = fonts.measure(label_size, text).max(label_size * 0.9);
+        let badge = Rect::new(
+            pos.x - tw * 0.5 - label_size * 0.4,
+            pos.y - label_size * 0.95,
+            tw + label_size * 0.8,
+            label_size * 1.9,
+        );
+        fill_round_rect(px, badge, label_size * 0.95, theme.fill((5, 8, 13), 0.90));
         draw_text(
             px,
             fonts,
             label_size,
-            Point::new(
-                wheel.center.x + rad.sin() * dist,
-                wheel.center.y - rad.cos() * dist,
-            ),
-            petal.lobe.short(),
+            pos,
+            text,
             if active {
                 theme.accent()
             } else {
-                theme.text_faint()
+                theme.text_dim()
             },
             Align::Center,
         );
@@ -593,7 +610,7 @@ fn draw_candidates(
     let rect = layout.candidates;
     let font = (rect.h * 0.52).max(9.0);
     let pill = Rect::new(rect.x, rect.y, rect.w, rect.h);
-    fill_round_rect(px, pill, rect.h * 0.5, theme.fill((8, 11, 16), 0.80));
+    fill_round_rect(px, pill, rect.h * 0.5, theme.fill((8, 11, 16), 0.88));
 
     // 提示优先（非法韵母拦截等）
     if let Some(notice) = state.notice.as_deref() {
@@ -670,7 +687,7 @@ fn draw_candidates(
             px,
             fonts,
             font * 0.72,
-            Point::new(rect.right(), rect.center().y),
+            Point::new(rect.right() - rect.h * 0.30, rect.center().y),
             &page_mark,
             theme.text_faint(),
             Align::Right,

@@ -24,7 +24,7 @@ fallback_paths = [
 [wheel]
 outer_ratio = 0.58     # 轮盘外径 = 0.58 × 屏幕短边
 hub_ratio = 0.30
-opacity = 0.50         # 越低越透（0.2 ~ 1.0）
+opacity = 0.92         # 白底也要看得清；想更透可调低
 glow = false           # 掌机省电：关闭柔光
 
 [input]

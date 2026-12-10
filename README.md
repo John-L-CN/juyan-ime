@@ -24,6 +24,16 @@
 - [测试](#测试)
 - [路线图](#路线图)
 
+## v0.2.1 修复（实机反馈）
+
+| 问题 | 原因 | 修复 |
+|---|---|---|
+| 白色背景下几乎看不见 | 默认 `opacity = 0.55` 太透，浅色文字叠浅底 | 默认改 **0.90**；花瓣加深 + 外圈投影；方向标签自带深色底片；文字提亮 |
+| 花屏（大片彩色噪点） | 窗口用 `LogicalSize` 建，被缩放因子放大后 **Pixmap 比窗口小**，未写入区域是未初始化内存 | 改用 **`PhysicalSize`**；每帧先把整块缓冲刷黑；尺寸不一致时按最近邻贴合，绝不留脏区 |
+| 手柄没反应 / 无法退出 | 设备选择过严（要求同时有 SOUTH+EAST）、权限失败只静默；且没有退出路径 | 放宽到"任意 ABXY 或摇杆"并优先带摇杆的设备；启动即打印设备名/失败原因；新增 `--list-inputs`；新增 **Ctrl+Q** 与 **手柄 Select+Start** 退出 |
+
+![白底可读性](docs/screenshots/overlay-white-bg.png)
+
 ## v0.2 的变化
 
 | 之前 | 现在 |
@@ -131,6 +141,8 @@ mv juyan-ime-0.2.0-aarch64-linux ~/juyan-ime && cd ~/juyan-ime
 | `R3` | **ABXY 布局互换** |
 | `Start` | 回车提交并隐藏 |
 | `Select + B` | 取消 / 隐藏 |
+| **`Select + Start`** | **退出程序**（叠加层没有关闭按钮） |
+| **`Ctrl + Q`**（键盘） | **退出程序** |
 
 ## ABXY 布局互换（Xbox ↔ Switch）
 
@@ -197,7 +209,8 @@ grab = false         # EVIOCGRAB 独占
 CLI：`--width/--height`、`--rotation`、`--fit wheel|screen`、`--anchor bottom|center|top`、
 `--opacity 0.2..1.0`、`--layout xbox|switch|playstation|dots`、`--grab-input`、
 `--headless`、`--demo`、`--diagnose`、`--screenshot`、`--screenshot-bg`、`--screenshot-raw`、
-`--emit-focus show|hide|commit`、`--print-layout`、`--print-example-config`。
+`--emit-focus show|hide|commit`、`--list-inputs`（列手柄设备与能力）、`--diagnose`、
+`--print-layout`、`--print-example-config`。
 
 > **透明度说明**：`softbuffer` 的缓冲格式是 XRGB（无 alpha 通道），窗口四角仍是深色底。
 > 逐像素真透明需要 ARGB 后端（`wl_shm` ARGB8888 + layer-shell），已列入路线图；
