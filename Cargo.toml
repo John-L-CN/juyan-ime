@@ -1,0 +1,64 @@
+[package]
+name = "juyan-ime"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "巨眼输入法 · 掌机单花瓣轮盘(Daisywheel)声韵两码中文输入法"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/John-L-CN/juyan-ime"
+keywords = ["ime", "input-method", "handheld", "pinyin", "daisywheel"]
+categories = ["command-line-utilities", "gui"]
+
+[lib]
+name = "juyan_ime"
+path = "src/lib.rs"
+
+[[bin]]
+name = "juyan-ime"
+path = "src/main.rs"
+
+[features]
+default = ["gui", "gamepad", "dbus"]
+# 桌面调试窗口（winit + softbuffer 软件光栅，无 GPU 依赖，KMSDRM 掌机同栈）
+gui = ["dep:winit", "dep:softbuffer"]
+# Linux evdev 手柄后端 + gamecontrollerdb 映射 + EVIOCGRAB 独占（evdev 在 Linux 上始终编译）
+gamepad = []
+# D-Bus 焦点后端（Fcitx5 / AT-SPI2）
+dbus = ["dep:zbus"]
+# Wayland input-method-v2 / virtual-keyboard-v1 适配层（需要合成器支持）
+wayland-im = ["dep:wayland-client", "dep:wayland-scanner", "dep:wayland-backend"]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+clap = { version = "4", features = ["derive"] }
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+fontdb = "0.23"
+png = "0.17"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = { version = "0.12" }
+zbus = { version = "5", optional = true, default-features = false, features = ["async-io", "blocking-api"] }
+winit = { version = "0.30", optional = true, default-features = false, features = [
+    "x11",
+    "wayland",
+    "wayland-dlopen",
+    "rwh_06",
+] }
+softbuffer = { version = "0.4", optional = true, default-features = false, features = [
+    "x11",
+    "wayland",
+] }
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", optional = true }
+wayland-scanner = { version = "0.31", optional = true }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,5 +1,16 @@
+# 构建产物
 target/
-*.png
+**/*.rs.bk
+
+# 运行期产物
+screenshots/
+frame-*.png
 *.log
+
+# 本地配置（示例见 config.example.toml）
+config.toml
+
+# 编辑器 / 系统
 .DS_Store
-/tmp/
+.idea/
+.vscode/

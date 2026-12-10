@@ -1,0 +1,111 @@
+# 巨眼输入法 · 完整示例配置
+# 用法：cp config.example.toml config.toml 后按需修改；所有字段均可省略（省略取默认值）。
+# 本文件由 `cargo run -- --print-example-config` 原样打印，且被单元测试解析校验。
+
+# 快捷短语盘（LT 切到此页；必须写在所有 [table] 之前）
+phrases = ["192.168.", "https://", "www.", "你好", "谢谢", "再见"]
+
+# ─────────────────────────── 窗口 / 分辨率 ───────────────────────────
+[window]
+# 0 = 交给命令行 `--width/--height` 或显示器；掌机常用 640×480 / 720×720 / 1280×800
+width = 0
+height = 0
+# 0 | 90 | 180 | 270（渲染层按像素旋转，几何在逻辑坐标系计算）
+rotation = 0
+title = "巨眼输入法"
+fullscreen = false
+
+# ─────────────────────────── 字体 ───────────────────────────
+[font]
+# 指定 .ttf/.otf/.ttc；留空则按 family 在系统字体库查找
+path = ""
+family = [
+  "Noto Sans CJK SC",
+  "Source Han Sans SC",
+  "WenQuanYi Zen Hei",
+  "Droid Sans Fallback",
+  "DejaVu Sans",
+]
+fallback_paths = [
+  "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+  "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf",
+  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+
+# ─────────────────────────── 轮盘相对尺寸 ───────────────────────────
+# 全部以短边 U = min(W, H) 为唯一基准，无硬编码像素
+[wheel]
+outer_ratio = 0.72        # 轮盘外径 = 0.72 * U
+hub_ratio = 0.20          # 中心圆直径 = 0.20 * U
+petal_ratio = 1.0
+cell_w_ratio = 0.078      # 花瓣内单格宽
+cell_h_ratio = 0.045      # 花瓣内单格高
+cell_offset_ratio = 0.050 # 十字偏移
+glow = true               # H <= 480 自动关闭发光
+
+# ─────────────────────────── 手柄 / 摇杆 / ABXY ───────────────────────────
+[input]
+deadzone = 0.35                 # 摇杆中心死区
+angle_hysteresis_deg = 4.0      # 扇区边界角度滞回（±4°）
+
+# ABXY 标签布局：xbox / switch / playstation / dots
+#   Xbox   : 下=A 右=B 左=X 上=Y
+#   Switch : 右=A 下=B 上=X 左=Y
+# 逻辑层永远按“物理方位（上/左/右/下）”触发，布局只换标签与字母反查；
+# 运行时可随时用 R3（默认绑定 swap_layout）在 Xbox ↔ Switch 之间互换。
+abxy_layout = "xbox"
+
+# 驱动上报语义：
+#   position = 内核 BTN_SOUTH/EAST/NORTH/WEST（推荐，天然物理方位）
+#   letter   = 驱动按字母 A/B/X/Y 上报，按上面布局反查方位
+abxy_source = "position"
+
+gamecontrollerdb = "gamecontrollerdb.txt"   # 留空则不用
+evdev_path = ""                              # 如 "/dev/input/event3"，留空自动挑选
+grab = false                                 # 激活时 EVIOCGRAB 独占手柄
+digit_lobe_shortcut = true                   # 键盘 1..8 直接选花瓣
+
+# ─────────────────────────── 焦点后端 ───────────────────────────
+[focus]
+# auto = Wayland → X11(D-Bus) → fallback 依次探测
+backend = "auto"
+debounce_ms = 120        # 状态防抖窗口：合成器抖动不会让轮盘闪烁
+x11_atspi = true         # AT-SPI2 object:state-changed:focused
+x11_fcitx5 = true        # Fcitx5 Controller1 输入上下文信号
+
+# ─────────────────────────── 上屏注入 ───────────────────────────
+[output]
+# auto → wayland 虚拟键盘 → fcitx5 → 剪贴板 → stdout
+sink = "auto"
+clipboard_cmds = [
+  "wl-copy",
+  "xclip -selection clipboard",
+  "xsel --clipboard --input",
+]
+
+# ─────────────────────────── 词库 / 引擎 ───────────────────────────
+[engine]
+lexicon = ""             # 外部词库 TSV：音节<TAB>候选1 候选2 ...（留空只用内嵌词库）
+max_candidates = 9
+page_size = 5
+rime = false             # 预留 librime 接入点（未链接时自动降级为离线词库）
+
+# ─────────────────────────── 按键重绑定（全量） ───────────────────────────
+# 取值：mode_toggle / digit_pad / backspace / space / page / cancel / commit /
+#      prev_candidate / next_candidate / swap_layout / ""（禁用）
+[keys]
+lb = "backspace"
+rb = "space"
+lt = "digit_pad"
+rt = "page"
+l3 = "mode_toggle"
+r3 = "swap_layout"
+select = "mode_toggle"
+start = "commit"
+dpad_left = "prev_candidate"
+dpad_right = "next_candidate"
+dpad_up = ""
+dpad_down = ""
+select_b = "cancel"
+

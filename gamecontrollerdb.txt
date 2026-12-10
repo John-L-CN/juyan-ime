@@ -1,0 +1,12 @@
+# gamecontrollerdb.txt（最小示例）
+# 格式与 SDL2 的 gamecontrollerdb.txt 完全一致：GUID,名称,绑定...
+# 掌机镜像里通常自带完整版（/usr/share/gamecontrollerdb.txt），
+# 本文件只用于离线/无外部文件的兜底与单元测试。
+#
+# 布局提示规则（见 src/input/gamepad.rs 的 GdbEntry::layout_hint）：
+#   a:b0,b:b1 → Xbox 式（下=A 右=B）
+#   a:b1,b:b0 → Switch 式（右=A 下=B）
+03000000de2800001212000011010000,Xbox 360 Controller,a:b0,b:b1,x:b2,y:b3,back:b6,start:b7,leftshoulder:b4,rightshoulder:b5,lefttrigger:a2,righttrigger:a5,leftstick:b8,rightstick:b9,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,
+030000005e0400008e02000014010000,Xbox One Controller,a:b0,b:b1,x:b2,y:b3,back:b6,start:b7,leftshoulder:b4,rightshoulder:b5,lefttrigger:a2,righttrigger:a5,leftstick:b8,rightstick:b9,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,
+0300000000000000b6b0000000000000,Switch Pro Controller,a:b1,b:b0,x:b2,y:b3,back:b6,start:b7,leftshoulder:b4,rightshoulder:b5,lefttrigger:a2,righttrigger:a5,leftstick:b8,rightstick:b9,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,
+030000004c050000e60c000011010000,Anbernic RG35XX Gamepad,a:b0,b:b1,x:b2,y:b3,back:b6,start:b7,leftshoulder:b4,rightshoulder:b5,lefttrigger:a2,righttrigger:a5,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,
