@@ -1,0 +1,71 @@
+# 巨眼输入法 · Nintendo Switch (Ubuntu) 配置
+# 1280×720 掌机模式；轮盘缩小、底部停靠、低不透明度，尽量不挡输入框。
+
+[window]
+width = 1280
+height = 720
+rotation = 0
+title = "巨眼输入法"
+fullscreen = false
+fit = "wheel"          # 小窗只包住轮盘（不铺满屏幕）
+anchor = "bottom"      # 底部居中
+transparent = true
+always_on_top = true
+decorations = false
+
+[font]
+path = ""
+family = ["Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Zen Hei", "DejaVu Sans"]
+fallback_paths = [
+  "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+]
+
+[wheel]
+outer_ratio = 0.58     # 轮盘外径 = 0.58 × 屏幕短边
+hub_ratio = 0.30
+opacity = 0.50         # 越低越透（0.2 ~ 1.0）
+glow = false           # 掌机省电：关闭柔光
+
+[input]
+deadzone = 0.32
+angle_hysteresis_deg = 4.0
+abxy_layout = "switch" # Joy-Con 印字：右=A 下=B 上=X 左=Y
+abxy_source = "position"
+gamecontrollerdb = ""
+evdev_path = ""
+grab = false
+digit_lobe_shortcut = true
+
+[focus]
+backend = "auto"       # Xorg → AT-SPI2；wlroots Wayland → input-method-v2；GNOME → 热键
+debounce_ms = 120
+x11_atspi = true
+x11_fcitx5 = true
+
+[output]
+sink = "auto"
+clipboard_cmds = ["wl-copy", "xclip -selection clipboard"]
+
+[engine]
+lexicon = ""
+max_candidates = 9
+page_size = 5
+rime = false
+
+[keys]
+lb = "backspace"
+rb = "space"
+lt = "digit_pad"
+rt = "page"
+l3 = "mode_toggle"
+r3 = "swap_layout"
+select = "mode_toggle"
+start = "commit"
+dpad_left = "prev_candidate"
+dpad_right = "next_candidate"
+dpad_up = ""
+dpad_down = ""
+select_b = "cancel"
+
+phrases = ["192.168.", "https://", "www.", "你好", "谢谢", "再见"]

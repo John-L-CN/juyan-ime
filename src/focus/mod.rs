@@ -6,11 +6,13 @@
 //! | [`x11_dbus`] | X11 桌面 | Fcitx5 状态信号 + AT-SPI2 `object:state-changed:focused` |
 //! | [`fallback`] | KMSDRM / 无桌面 | 手柄热键唤起 + stdin 控制 + 独立 OSK（stdout） |
 //! | [`sim`] | 调试 / 测试 | 键盘 F9/F10/F11 与 CLI 直接注入 [`FocusEvent`] |
+//! | [`probe`] | 启动自检 | 判断本会话能否自动弹出（X11→AT-SPI2 / wlroots→input-method-v2 / GNOME→需 IBus） |
 //!
 //! 所有后端线程只做一件事：把 `FocusEvent` 推进 `mpsc` 通道；主循环按帧拉取，
 //! 经 [`Debounce`] 稳定 120ms 后才交给状态机——这样合成器抖动不会造成轮盘闪烁。
 
 pub mod fallback;
+pub mod probe;
 pub mod sim;
 #[cfg(all(target_os = "linux", feature = "wayland-im"))]
 pub mod wayland;

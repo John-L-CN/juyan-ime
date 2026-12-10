@@ -71,8 +71,11 @@ impl Config {
         if !(0.0..=0.95).contains(&self.wheel.outer_ratio) || self.wheel.outer_ratio <= 0.0 {
             anyhow::bail!("wheel.outer_ratio 必须在 (0, 0.95]");
         }
-        if !(0.05..=0.6).contains(&self.wheel.hub_ratio) {
-            anyhow::bail!("wheel.hub_ratio 必须在 [0.05, 0.6]");
+        if !(0.10..=0.55).contains(&self.wheel.hub_ratio) {
+            anyhow::bail!("wheel.hub_ratio（相对轮盘外径）必须在 [0.10, 0.55]");
+        }
+        if !(0.2..=1.0).contains(&self.wheel.opacity) {
+            anyhow::bail!("wheel.opacity 必须在 [0.2, 1.0]");
         }
         if !(0.0..0.9).contains(&self.input.deadzone) {
             anyhow::bail!("input.deadzone 必须在 [0, 0.9)");
@@ -84,18 +87,39 @@ impl Config {
     }
 }
 
+/// 窗口尺寸策略：小窗只包住轮盘 / 全屏铺满。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum WindowFit {
+    /// 只包住「轮盘 + 候选行」，底部停靠（默认，最不挡输入框）
+    #[default]
+    #[serde(rename = "wheel", alias = "content")]
+    Wheel,
+    /// 铺满屏幕（需要合成器支持 alpha，否则空区域是黑底）
+    #[serde(rename = "screen", alias = "fullscreen")]
+    Screen,
+}
+
 /// 窗口与分辨率。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct WindowConfig {
-    /// `0` = 交给命令行 / 显示器。
+    /// `0` = 交给命令行 / 显示器（`fit=wheel` 时表示"目标屏幕尺寸"）。
     pub width: u32,
     pub height: u32,
     /// `0 | 90 | 180 | 270`
     pub rotation: u16,
     pub title: String,
-    /// 是否启用发光模糊（低分屏自动关闭）。
     pub fullscreen: bool,
+    /// `wheel`（小窗，默认）/ `screen`（全屏）
+    pub fit: WindowFit,
+    /// `bottom`（默认）/ `center` / `top`
+    pub anchor: String,
+    /// 请求合成器透明（缓冲仍是 XRGB，见 README「透明度」说明）
+    pub transparent: bool,
+    /// 置顶显示
+    pub always_on_top: bool,
+    /// 窗口边框
+    pub decorations: bool,
 }
 
 impl Default for WindowConfig {
@@ -106,6 +130,11 @@ impl Default for WindowConfig {
             rotation: 0,
             title: "巨眼输入法".into(),
             fullscreen: false,
+            fit: WindowFit::Wheel,
+            anchor: "bottom".into(),
+            transparent: true,
+            always_on_top: true,
+            decorations: false,
         }
     }
 }
@@ -144,30 +173,35 @@ impl Default for FontConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct WheelConfig {
-    /// 轮盘外径 = `outer_ratio * U`（默认 0.72）。
+    /// 轮盘外径 = `outer_ratio * U`（默认 0.60，尽量少占屏幕）。
     pub outer_ratio: f32,
-    /// 中心圆直径 = `hub_ratio * U`（默认 0.20）。
+    /// 中心圆直径 = `hub_ratio * 轮盘外径`（默认 0.30）。
     pub hub_ratio: f32,
-    /// 花瓣直径占外径的比例。
+    /// 花瓣半径比例（1.0 = 自动取不重叠上限 0.2767·outer_r）。
     pub petal_ratio: f32,
-    /// 花瓣内十字格子的尺寸（相对 U）。
+    /// 花瓣内单格宽（相对花瓣半径）。
     pub cell_w_ratio: f32,
+    /// 花瓣内单格高（相对花瓣半径）。
     pub cell_h_ratio: f32,
+    /// 十字偏移（相对花瓣半径）。
     pub cell_offset_ratio: f32,
     /// 是否渲染发光；`H <= 480` 自动关闭。
     pub glow: bool,
+    /// 整体不透明度（0.2 ~ 1.0）：越低越不挡背后的输入框。
+    pub opacity: f32,
 }
 
 impl Default for WheelConfig {
     fn default() -> Self {
         WheelConfig {
-            outer_ratio: 0.72,
-            hub_ratio: 0.20,
+            outer_ratio: 0.60,
+            hub_ratio: 0.30,
             petal_ratio: 1.0,
-            cell_w_ratio: 0.078,
-            cell_h_ratio: 0.045,
-            cell_offset_ratio: 0.050,
+            cell_w_ratio: 0.94,
+            cell_h_ratio: 0.54,
+            cell_offset_ratio: 0.46,
             glow: true,
+            opacity: 0.55,
         }
     }
 }
@@ -511,8 +545,14 @@ mod tests {
     #[test]
     fn defaults_match_the_spec_sheet() {
         let c = Config::default();
-        assert_eq!(c.wheel.outer_ratio, 0.72);
-        assert_eq!(c.wheel.hub_ratio, 0.20);
+        // v0.2：轮盘缩小到 0.60·U、中心圆改为相对轮盘 0.30，默认底部小窗
+        assert_eq!(c.wheel.outer_ratio, 0.60);
+        assert_eq!(c.wheel.hub_ratio, 0.30);
+        assert_eq!(c.wheel.opacity, 0.55);
+        assert_eq!(c.window.fit, WindowFit::Wheel);
+        assert_eq!(c.window.anchor, "bottom");
+        assert!(!c.window.decorations);
+        assert!(c.window.transparent);
         assert_eq!(c.input.deadzone, 0.35);
         assert_eq!(c.input.angle_hysteresis_deg, 4.0);
         assert_eq!(c.focus.debounce_ms, 120);
@@ -535,7 +575,8 @@ mod tests {
     fn example_config_parses_and_equals_defaults_semantically() {
         let cfg: Config = toml::from_str(Config::example_toml()).expect("example config");
         cfg.validate().unwrap();
-        assert_eq!(cfg.wheel.outer_ratio, 0.72);
+        assert_eq!(cfg.wheel.outer_ratio, 0.60);
+        assert_eq!(cfg.wheel.opacity, 0.55);
         assert_eq!(cfg.input.abxy_layout, AbxyLayout::Xbox);
         assert!(cfg.phrases.iter().any(|p| p == "192.168."));
     }

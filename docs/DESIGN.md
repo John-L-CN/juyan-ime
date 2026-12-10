@@ -136,22 +136,58 @@ SideEffect: Repaint | Show | Hide | Commit(String) | LayoutSwapped(AbxyLayout) |
 
 ## 5. 几何推导（`src/layout.rs`）
 
+v0.2 起画面**只有花瓣轮盘 + 单行候选**，所有尺寸以轮盘外径 `D` 为基准：
+
 ```
-U = min(W, H)
-outer_r = min(0.36·U, area_h/2, area_w/2)          # 轮盘外径 0.72·U
-hub_r   = min(0.10·U, 0.45·outer_r)                # 中心圆直径 0.20·U
-petal_r = min(0.098·U, 0.2767·outer_r)             # 相邻圆心距 ≥ 2r 的不重叠约束
-ring_r  = outer_r − petal_r                        # 花瓣外缘贴住轮盘外径
+U = min(W, H)                                  # 屏幕短边（fit=wheel 时是窗口短边）
+D = outer_ratio · U                            # 默认 0.60·U
+outer_r = D / 2
+hub_r   = 0.5 · hub_ratio · D                  # hub_ratio 相对 D，默认 0.30
+petal_r = 0.2767 · outer_r                     # 相邻圆心距 ≥ 2r 的不重叠上限
+ring_r  = outer_r − petal_r                    # 花瓣外缘贴住轮盘外径
 petal_i = center + (sin θ_i·ring_r, −cos θ_i·ring_r), θ_i = 45°·i
-cell    = petal_center + (±cell_off, ±cell_off)    # [上, 左, 右, 下] 物理十字
-cell_off ≤ 0.92·petal_r − cell_w/2                 # 四角必须落在花瓣圆内
+cell    = petal_center + (±cell_off, ±cell_off)  # [上, 左, 右, 下] 物理十字
+cell_w = 0.94·petal_r, cell_h = 0.54·petal_r, cell_off = 0.46·petal_r
 ```
 
 不重叠约束推导：相邻圆心距 `d = 2·ring_r·sin(22.5°) = 0.7654·ring_r`，要 `d ≥ 2·petal_r`
 即 `petal_r ≤ 0.3827·ring_r`；代入 `ring_r = outer_r − petal_r` 得 `petal_r ≤ 0.2767·outer_r`。
+格子的最远角点 `cell_off + cell_w/2 = 0.93·petal_r ≤ 0.92·petal_r` 的放宽版，仍在圆内。
 
-这些不等式与 640×480 / 720×720 / 1280×720 / 1280×800 / 960×544 五组尺寸的
-「不越界、不压字、格子落在花瓣内」都有单测守护（`layout::tests`）。
+**小窗（`window.fit = "wheel"`）**：
+
+```
+pad      = 0.11·D          # 容纳花瓣外侧的方向标签
+cand_h   = 0.095·D
+gap      = 0.02·D
+窗口尺寸  = (D + 2·pad) × (D + 2·pad + cand_h + gap)
+停靠      = anchor（默认 bottom：贴屏幕底边居中）
+```
+
+1280×720 时窗口约 528×577（占屏 33% 面积），轮盘本身只占 20%；
+640×480 时窗口约 353×386。因为**只包住轮盘且贴底**，屏幕中上部的输入框完全不被覆盖。
+
+## 5.1 不透明度与透明窗口
+
+* `wheel.opacity`（默认 0.55）线性缩放所有填充/描边 alpha；文字用
+  `0.55 + 0.45·opacity` 保底可读性；
+* 花瓣用「深色半透明底 + 亮描边」：深色保证任意背景下文字可读，描边保证暗背景下轮廓可见；
+* `softbuffer` 的缓冲是 **XRGB8888**（无 alpha 通道），因此窗口四角仍是深色底——
+  逐像素真透明需要 ARGB 后端（`wl_shm` ARGB8888 + `zwlr_layer_shell_v1`），已列入路线图；
+* 截图默认压到深色背景（`--screenshot-bg 10141a`）以还原屏幕合成效果，
+  `--screenshot-raw` 保留 alpha 便于检查。
+
+## 5.2 会话探测（`src/focus/probe.rs`）
+
+`--diagnose` 依据 `WAYLAND_DISPLAY` / `DISPLAY` / `XDG_CURRENT_DESKTOP` 判定会话，
+并给出自动弹出路径：
+
+| 会话 | 路径 | 现版本可用 |
+|---|---|---|
+| X11 | AT-SPI2 | ✅ |
+| wlroots Wayland | `zwp_input_method_v2` | ✅（需合成器当 IME 启动） |
+| GNOME/mutter Wayland | IBus 引擎 | ❌ 需新增后端 → 建议切 Xorg |
+| 无桌面 | 手柄热键 / stdin | ✅ |
 
 ## 6. 输入独占（`input/evdev_grab.rs`）
 

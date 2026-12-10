@@ -14,6 +14,11 @@ height = 0
 rotation = 0
 title = "巨眼输入法"
 fullscreen = false
+fit = "wheel"             # wheel = 小窗只包住轮盘（默认）；screen = 铺满
+anchor = "bottom"         # bottom / center / top
+transparent = true        # 向合成器请求透明（缓冲仍为 XRGB，见 README）
+always_on_top = true
+decorations = false       # 无边框叠加层
 
 # ─────────────────────────── 字体 ───────────────────────────
 [font]
@@ -36,13 +41,14 @@ fallback_paths = [
 # ─────────────────────────── 轮盘相对尺寸 ───────────────────────────
 # 全部以短边 U = min(W, H) 为唯一基准，无硬编码像素
 [wheel]
-outer_ratio = 0.72        # 轮盘外径 = 0.72 * U
-hub_ratio = 0.20          # 中心圆直径 = 0.20 * U
+outer_ratio = 0.60        # 轮盘外径 = 0.60 * U（越小越不占屏）
+hub_ratio = 0.30          # 中心圆直径 = 0.30 * 轮盘外径
 petal_ratio = 1.0
-cell_w_ratio = 0.078      # 花瓣内单格宽
-cell_h_ratio = 0.045      # 花瓣内单格高
-cell_offset_ratio = 0.050 # 十字偏移
+cell_w_ratio = 0.94       # 花瓣内单格宽（相对花瓣半径）
+cell_h_ratio = 0.54       # 花瓣内单格高
+cell_offset_ratio = 0.46  # 十字偏移
 glow = true               # H <= 480 自动关闭发光
+opacity = 0.55            # 整体不透明度：越低越不挡背后的输入框
 
 # ─────────────────────────── 手柄 / 摇杆 / ABXY ───────────────────────────
 [input]

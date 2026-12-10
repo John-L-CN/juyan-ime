@@ -1,0 +1,4 @@
+# 巨眼输入法：允许 input 组读取手柄 / Joy-Con（EVIOCGRAB 独占需要写权限）
+# 安装：sudo cp 99-juyan-ime.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger
+KERNEL=="event*", SUBSYSTEM=="input", MODE="0660", GROUP="input", TAG+="uaccess"
+KERNEL=="js*",    SUBSYSTEM=="input", MODE="0660", GROUP="input", TAG+="uaccess"

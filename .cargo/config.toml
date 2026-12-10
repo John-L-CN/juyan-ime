@@ -1,0 +1,5 @@
+# 交叉编译：Switch / ARM64 掌机（Ubuntu/Debian 系）
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"
+# 交叉链接时也要能找到 arm64 的多架构库
+rustflags = ["-C", "link-arg=-L/usr/lib/aarch64-linux-gnu"]
