@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=巨眼输入法
+Comment=掌机单花瓣轮盘声韵两码输入法
+Exec=%h/juyan-ime/run.sh
+X-GNOME-Autostart-enabled=true
+Terminal=false

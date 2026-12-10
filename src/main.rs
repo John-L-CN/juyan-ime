@@ -14,15 +14,15 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use juyan_ime::config::{AbxyLayout, Action, Config};
+use juyan_ime::config::{AbxyLayout, Action, Config, WindowFit};
 use juyan_ime::engine::{self, ImeEngine};
 use juyan_ime::focus::{self, FocusEvent, FocusRuntime};
 use juyan_ime::input::abxy::Slot;
 use juyan_ime::input::keyboard;
-use juyan_ime::layout::{Layout, Rotation};
+use juyan_ime::layout::{Anchor, Layout, Rotation};
 use juyan_ime::output::{self, OutputSink};
 use juyan_ime::pinyin_table::Lobe;
-use juyan_ime::renderer::{self, Chrome, FontStack};
+use juyan_ime::renderer::{self, FontStack};
 use juyan_ime::state::{ImeParams, ImeState, SideEffect, UiEvent};
 
 #[derive(Parser, Debug)]
@@ -77,6 +77,24 @@ struct Args {
     /// 打印几何布局自检表后退出
     #[arg(long)]
     print_layout: bool,
+    /// 打印「本机会话 / 自动弹出可用性」诊断后退出
+    #[arg(long)]
+    diagnose: bool,
+    /// 窗口尺寸策略：wheel（小窗只包住轮盘）/ screen（全屏）
+    #[arg(long)]
+    fit: Option<String>,
+    /// 停靠位置：bottom / center / top
+    #[arg(long)]
+    anchor: Option<String>,
+    /// 整体不透明度 0.2 ~ 1.0（越小越不挡输入框）
+    #[arg(long)]
+    opacity: Option<f32>,
+    /// 截图预览的合成背景色（RRGGBB），默认 10141a
+    #[arg(long, default_value = "10141a")]
+    screenshot_bg: String,
+    /// 截图保留 alpha（不压背景）
+    #[arg(long)]
+    screenshot_raw: bool,
 }
 
 fn main() -> Result<()> {
@@ -105,6 +123,22 @@ fn main() -> Result<()> {
     if args.grab_input {
         cfg.input.grab = true;
     }
+    if let Some(fit) = args.fit.as_deref() {
+        cfg.window.fit = match fit.trim().to_ascii_lowercase().as_str() {
+            "wheel" | "content" => WindowFit::Wheel,
+            "screen" | "full" => WindowFit::Screen,
+            other => anyhow::bail!("未知 --fit `{other}`（可选 wheel / screen）"),
+        };
+    }
+    if let Some(anchor) = args.anchor.as_deref() {
+        cfg.window.anchor = Anchor::parse(anchor)
+            .with_context(|| format!("未知 --anchor `{anchor}`（可选 bottom / center / top）"))?
+            .name()
+            .to_string();
+    }
+    if let Some(opacity) = args.opacity {
+        cfg.wheel.opacity = opacity;
+    }
     if let Some(l) = args.layout.as_deref() {
         cfg.input.abxy_layout = parse_layout(l).with_context(|| {
             format!("未知布局 `{l}`（可选 xbox / switch / playstation / dots）")
@@ -123,6 +157,23 @@ fn main() -> Result<()> {
     }
     let rotation = Rotation::parse(cfg.window.rotation).unwrap_or(Rotation::R0);
 
+    if args.diagnose {
+        let p = focus::probe::probe();
+        println!("会话类型      : {}", p.session.name());
+        println!("XDG_CURRENT_DESKTOP : {:?}", p.desktop);
+        println!("自动弹出路径  : {}", p.auto_popup.name());
+        println!(
+            "当前可用      : {}",
+            if p.auto_popup.works_today() {
+                "是"
+            } else {
+                "否（降级为手柄热键）"
+            }
+        );
+        println!("建议          : {}", p.advice);
+        return Ok(());
+    }
+
     if args.print_layout {
         print_layout_table(&cfg, w, h, rotation);
         return Ok(());
@@ -140,6 +191,7 @@ fn main() -> Result<()> {
     }
     let sink = output::select(&cfg.output);
 
+    let probe = focus::probe::probe();
     eprintln!(
         "[juyan-ime] v{} | 焦点后端: {} | 上屏: {} | 引擎: {}",
         juyan_ime::version(),
@@ -147,6 +199,7 @@ fn main() -> Result<()> {
         sink.name(),
         engine.name()
     );
+    eprintln!("[juyan-ime] {}", probe.summary());
 
     let has_display =
         std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
@@ -173,6 +226,39 @@ fn main() -> Result<()> {
     )
 }
 
+/// 依 `window.fit` 计算布局：小窗（只包轮盘）或全屏。
+fn build_layout(cfg: &Config, w: u32, h: u32, rotation: Rotation) -> Layout {
+    let anchor = Anchor::parse(&cfg.window.anchor).unwrap_or_default();
+    match cfg.window.fit {
+        WindowFit::Wheel => {
+            let (ww, wh) = Layout::fitted_size(w, h, rotation, &cfg.wheel);
+            let d = Layout::wheel_diameter(w, h, rotation, &cfg.wheel);
+            Layout::fitted(ww, wh, rotation, &cfg.wheel, d, h)
+        }
+        WindowFit::Screen => Layout::compute(w, h, rotation, &cfg.wheel, anchor),
+    }
+}
+
+fn parse_rgb(s: &str) -> (u8, u8, u8) {
+    let hex = s.trim_start_matches('#');
+    let v = u32::from_str_radix(hex, 16).unwrap_or(0x10141a);
+    (
+        ((v >> 16) & 0xff) as u8,
+        ((v >> 8) & 0xff) as u8,
+        (v & 0xff) as u8,
+    )
+}
+
+/// 截图：默认压到深色背景（模拟 XRGB 屏幕合成结果），`raw` 时保留 alpha。
+fn shoot(args: &Args, pixmap: &tiny_skia::Pixmap, path: &std::path::Path) -> anyhow::Result<()> {
+    if args.screenshot_raw {
+        renderer::save_png(pixmap, path)
+    } else {
+        let flat = renderer::flatten_over(pixmap, parse_rgb(&args.screenshot_bg));
+        renderer::save_png(&flat, path)
+    }
+}
+
 fn parse_layout(s: &str) -> Option<AbxyLayout> {
     match s.trim().to_ascii_lowercase().as_str() {
         "xbox" => Some(AbxyLayout::Xbox),
@@ -184,57 +270,50 @@ fn parse_layout(s: &str) -> Option<AbxyLayout> {
 }
 
 fn print_layout_table(cfg: &Config, w: u32, h: u32, rotation: Rotation) {
-    let layout = Layout::compute(w, h, rotation, &cfg.wheel);
+    let layout = build_layout(cfg, w, h, rotation);
+    let d = layout.wheel.outer_r * 2.0;
+    println!("屏幕           : {w}×{h}（rotation={}）", rotation.deg());
     println!(
-        "屏幕           : {w}×{h}  (逻辑 {}×{}, rotation={})",
+        "窗口策略       : {:?} · 停靠 {} · 画布 {}×{}",
+        cfg.window.fit,
+        layout.anchor.name(),
         layout.logical_w,
-        layout.logical_h,
-        rotation.deg()
+        layout.logical_h
     );
-    println!("短边基准 U     : {:.1}px", layout.short);
+    let screen_short = w.min(h) as f32;
     println!(
-        "断点           : {:?}   顶部并排: {}",
-        layout.breakpoint, !layout.top.stacked
-    );
-    println!(
-        "清晰度         : {:?}   发光: {}",
-        layout.quality,
-        layout.glow_enabled(&cfg.wheel)
+        "轮盘外径       : {:.1}px（{:.2}·屏幕短边，只占屏幕 {:.1}% 面积）",
+        d,
+        d / screen_short,
+        100.0 * (d * d) / (w as f32 * h as f32)
     );
     println!(
-        "中心圆半径     : {:.1}px (直径 {:.2}·U)",
-        layout.wheel.hub_r,
-        layout.wheel.hub_r * 2.0 / layout.short
+        "中心圆直径     : {:.1}px · 花瓣半径 {:.1}px · 环半径 {:.1}px",
+        layout.wheel.hub_r * 2.0,
+        layout.wheel.petals[0].r,
+        layout.wheel.ring_r
     );
     println!(
-        "轮盘外半径     : {:.1}px (直径 {:.2}·U)",
-        layout.wheel.outer_r,
-        layout.wheel.outer_r * 2.0 / layout.short
+        "候选行         : x={:.0} y={:.0} w={:.0} h={:.0}",
+        layout.candidates.x, layout.candidates.y, layout.candidates.w, layout.candidates.h
     );
     println!(
-        "输入框         : x={:.0} y={:.0} w={:.0} h={:.0}",
-        layout.top.input.x, layout.top.input.y, layout.top.input.w, layout.top.input.h
+        "内容框         : {:.0}×{:.0} · 不透明度 {:.2} · 清晰度 {:?}",
+        layout.content.w, layout.content.h, cfg.wheel.opacity, layout.quality
     );
-    println!(
-        "候选区         : x={:.0} y={:.0} w={:.0} h={:.0}",
-        layout.top.candidate.x,
-        layout.top.candidate.y,
-        layout.top.candidate.w,
-        layout.top.candidate.h
-    );
+    println!("ABXY 当前布局  : {}", cfg.input.abxy_layout.name());
     for petal in layout.wheel.petals.iter() {
         println!(
-            "花瓣 {:<2} 中心=({:.0},{:.0}) r={:.1} 角度={:>3}° 格宽={:.1} ABXY={:?}",
+            "花瓣 {:<2} 中心=({:.0},{:.0}) r={:.1} 角度={:>3}° 格={:.0}×{:.0}",
             petal.lobe.short(),
             petal.center.x,
             petal.center.y,
             petal.r,
             petal.angle_deg as i32,
-            petal.cell(Slot::Top).rect.w,
-            petal.cells.iter().map(|_| ()).count()
+            petal.cells[0].rect.w,
+            petal.cells[0].rect.h
         );
     }
-    println!("ABXY 当前布局  : {}", cfg.input.abxy_layout.name());
 }
 
 // ───────────────────────── 无桌面路径 ─────────────────────────
@@ -252,12 +331,11 @@ fn run_headless(
     rotation: Rotation,
 ) -> Result<()> {
     let fonts = FontStack::load(&cfg.font).context("加载字体失败")?;
-    let layout = Layout::compute(w, h, rotation, &cfg.wheel);
-    let chrome = build_chrome(cfg, &focus);
+    let layout = build_layout(cfg, w, h, rotation);
 
     eprintln!(
-        "[juyan-ime] 无桌面渲染路径（KMSDRM / CI）：{}×{}，字体 {}",
-        w, h, fonts.source
+        "[juyan-ime] 无桌面渲染路径（KMSDRM / CI）：屏幕 {}×{} → 窗口 {}×{}，字体 {}",
+        w, h, layout.logical_w, layout.logical_h, fonts.source
     );
 
     if args.daemon {
@@ -272,19 +350,19 @@ fn run_headless(
 
     if args.demo {
         return run_demo(
-            args, cfg, engine, &mut state, &mut focus, &mut sink, &fonts, &chrome, w, h, rotation,
+            args, cfg, engine, &mut state, &mut focus, &mut sink, &fonts, w, h, rotation,
         );
     }
 
     // 单帧：先把已排队的焦点事件走完防抖
     drain_focus(&mut focus, &mut state, engine, &mut sink, 220);
-    let pixmap = renderer::render(&state, &layout, &fonts, &cfg.wheel, &chrome);
+    let pixmap = renderer::render(&state, &layout, &fonts, &cfg.wheel);
     let rotated = renderer::apply_rotation(&pixmap, rotation);
     let out = args
         .screenshot
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("frame-{w}x{h}.png")));
-    renderer::save_png(&rotated, &out)?;
+    shoot(args, &rotated, &out)?;
     println!(
         "已渲染 {w}×{h}（rotation={}）→ {}",
         rotation.deg(),
@@ -313,20 +391,19 @@ fn run_demo(
     focus: &mut FocusRuntime,
     sink: &mut Box<dyn OutputSink>,
     fonts: &FontStack,
-    chrome: &Chrome,
     w: u32,
     h: u32,
     rotation: Rotation,
 ) -> Result<()> {
     std::fs::create_dir_all(&args.demo_dir).ok();
-    let layout = Layout::compute(w, h, rotation, &cfg.wheel);
+    let layout = build_layout(cfg, w, h, rotation);
     let mut step = 0usize;
     let mut shoot = |state: &ImeState, name: &str| -> Result<()> {
         step += 1;
-        let px = renderer::render(state, &layout, fonts, &cfg.wheel, chrome);
+        let px = renderer::render(state, &layout, fonts, &cfg.wheel);
         let rotated = renderer::apply_rotation(&px, rotation);
         let path = args.demo_dir.join(format!("{step:02}-{name}.png"));
-        renderer::save_png(&rotated, &path)?;
+        shoot(args, &rotated, &path)?;
         println!(
             "[{step:02}] {:<22} 模式={} 缓冲=`{}` 候选={:?} 布局={} 可见={}",
             name,
@@ -414,14 +491,6 @@ fn drain_focus(
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn build_chrome(cfg: &Config, focus: &FocusRuntime) -> Chrome {
-    Chrome {
-        hints: keyboard::hints(&cfg.keys),
-        backend: focus.backend.to_string(),
-        layout_name: cfg.input.abxy_layout.name().to_string(),
     }
 }
 
@@ -513,6 +582,8 @@ mod gui {
         let fonts = FontStack::load(&cfg.font).context("加载字体失败")?;
         let engine = engine::build(&cfg.engine)?;
         let (tx, rx) = mpsc::channel::<RawInput>();
+        let layout = build_layout(cfg, w, h, rotation);
+        let anchor = Anchor::parse(&cfg.window.anchor).unwrap_or_default();
 
         // 手柄线程（evdev + gamecontrollerdb + 可选 EVIOCGRAB）
         let _gamepad = match gamepad::spawn(tx.clone(), &cfg.input, &cfg.keys) {
@@ -523,7 +594,6 @@ mod gui {
             }
         };
 
-        let chrome = build_chrome(cfg, &focus);
         let event_loop = EventLoop::new().context("创建事件循环失败（无显示服务器？）")?;
         event_loop.set_control_flow(ControlFlow::Wait);
         let mut app = App {
@@ -533,9 +603,9 @@ mod gui {
             sink,
             engine,
             fonts,
-            layout: Layout::compute(w, h, rotation, &cfg.wheel),
+            layout,
+            anchor,
             rotation,
-            chrome,
             rx,
             chord: keyboard::KeyChord::new(),
             window: None,
@@ -557,7 +627,7 @@ mod gui {
         fonts: FontStack,
         layout: Layout,
         rotation: Rotation,
-        chrome: Chrome,
+        anchor: Anchor,
         rx: mpsc::Receiver<RawInput>,
         chord: keyboard::KeyChord,
         window: Option<Arc<Window>>,
@@ -588,8 +658,8 @@ mod gui {
                         self.state.notice = Some(format!("上屏：{text}"));
                         self.dirty = true;
                     }
-                    SideEffect::LayoutSwapped(l) => {
-                        self.chrome.layout_name = l.name().to_string();
+                    SideEffect::LayoutSwapped(_) => {
+                        // 布局只影响格子徽标，状态机已更新，重绘即可
                         self.dirty = true;
                     }
                     SideEffect::Notice(_) => self.dirty = true,
@@ -610,13 +680,7 @@ mod gui {
             if surface.resize(nw, nh).is_err() {
                 return;
             }
-            let pixmap = renderer::render(
-                &self.state,
-                &self.layout,
-                &self.fonts,
-                &self.cfg.wheel,
-                &self.chrome,
-            );
+            let pixmap = renderer::render(&self.state, &self.layout, &self.fonts, &self.cfg.wheel);
             let rotated = renderer::apply_rotation(&pixmap, self.rotation);
             if let Some(path) = self.screenshot.take() {
                 let _ = renderer::save_png(&rotated, &path);
@@ -653,7 +717,7 @@ mod gui {
             if self.window.is_some() {
                 return;
             }
-            let attrs = Window::default_attributes()
+            let mut attrs = Window::default_attributes()
                 .with_title(self.cfg.window.title.clone())
                 .with_inner_size(LogicalSize::new(
                     self.layout.logical_w as f64,
@@ -662,9 +726,13 @@ mod gui {
                 // 不主动抢焦点 + 覆盖重定向 + Dock 类型：轮盘弹出不打断目标输入框
                 .with_active(false)
                 .with_resizable(false)
-                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_transparent(self.cfg.window.transparent)
+                .with_decorations(self.cfg.window.decorations)
                 .with_override_redirect(true)
                 .with_x11_window_type(vec![WindowType::Dock]);
+            if self.cfg.window.always_on_top {
+                attrs = attrs.with_window_level(WindowLevel::AlwaysOnTop);
+            }
 
             let window = Arc::new(match el.create_window(attrs) {
                 Ok(w) => w,
@@ -692,6 +760,18 @@ mod gui {
                     return;
                 }
             };
+            // 贴边定位：小窗只占屏幕一角，避免遮挡输入框
+            if let Some(monitor) = window.current_monitor().or_else(|| el.primary_monitor()) {
+                let msize = monitor.size();
+                let wsize = window.outer_size();
+                let x = msize.width.saturating_sub(wsize.width) / 2;
+                let y = match self.anchor {
+                    Anchor::Bottom => msize.height.saturating_sub(wsize.height),
+                    Anchor::Center => msize.height.saturating_sub(wsize.height) / 2,
+                    Anchor::Top => 0,
+                };
+                window.set_outer_position(winit::dpi::PhysicalPosition::new(x as i32, y as i32));
+            }
             self.context = Some(context);
             self.surface = Some(surface);
             self.window = Some(window);
@@ -702,11 +782,11 @@ mod gui {
             match event {
                 WindowEvent::CloseRequested => el.exit(),
                 WindowEvent::Resized(size) => {
-                    self.layout = Layout::compute(
+                    self.layout = build_layout(
+                        &self.cfg,
                         size.width.max(1),
                         size.height.max(1),
                         self.rotation,
-                        &self.cfg.wheel,
                     );
                     self.dirty = true;
                 }

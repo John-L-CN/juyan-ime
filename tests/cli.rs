@@ -55,19 +55,18 @@ fn print_layout_reports_breakpoints() {
         .expect("运行 --print-layout");
     let text = String::from_utf8_lossy(&wide.stdout);
     assert!(wide.status.success());
-    assert!(text.contains("Wide"), "1280×720 应为 Wide 断点:\n{text}");
     assert!(text.contains("1280×720"));
+    assert!(text.contains("轮盘外径"), "{text}");
+    assert!(text.contains("窗口策略"), "{text}");
 
     let compact = Command::new(bin())
         .args(["--print-layout", "--width", "640", "--height", "480"])
         .output()
         .expect("运行 --print-layout");
     let text = String::from_utf8_lossy(&compact.stdout);
-    assert!(
-        text.contains("Compact"),
-        "640×480 应为 Compact 断点:\n{text}"
-    );
     assert!(text.contains("LowRes"), "640×480 应为低分清晰模式:\n{text}");
+    assert!(text.contains("只占屏幕"), "应报告轮盘占屏比例:\n{text}");
+    assert!(text.contains("Wheel"), "默认应是小窗策略:\n{text}");
 }
 
 #[test]

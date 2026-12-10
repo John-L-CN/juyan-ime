@@ -1,9 +1,10 @@
-//! 纯数学响应式几何：以短边 `U = min(W, H)` 为唯一基准，无任何硬编码像素。
+//! 纯数学响应式几何：**只画花瓣轮盘**，尽量少占屏幕。
 //!
-//! * 轮盘外径 `0.72 * U`、中心圆直径 `0.20 * U`、字号与间距全部按 `U` 推导；
-//! * 双断点：`W / H >= 1.5` 宽屏（顶部输入框与候选词左右并排）/ 其它方屏紧凑两行堆叠；
-//! * 低分屏 `H <= 480`：启用整数像素对齐与高对比纯色块（关闭发光由渲染层执行）；
-//! * `rotation = 0 | 90 | 180 | 270`：逻辑画布随旋转交换宽高，渲染层负责像素旋转。
+//! * 全部尺寸以轮盘外径 `D` 为基准（`D = outer_ratio · U`，`U = min(W, H)`），无硬编码像素；
+//! * 窗口默认 `fit = wheel`：窗口尺寸 = 轮盘 + 顶部候选行 + 内边距，底部/居中停靠，
+//!   因此**不会盖住屏幕中上部的输入框**；
+//! * 8 瓣沿圆周排布，`petal_r = 0.2767 · outer_r` 是不互相压字的最大值；
+//! * 低分屏（`H ≤ 480`）关闭发光、整数像素对齐。
 
 use crate::config::WheelConfig;
 use crate::input::abxy::Slot;
@@ -42,10 +43,45 @@ impl Rotation {
         }
     }
 
-    /// 90 / 270 度会交换逻辑宽高。
     pub fn swaps_axes(self) -> bool {
         matches!(self, Rotation::R90 | Rotation::R270)
     }
+}
+
+/// 窗口停靠位置（`fit = wheel` 时决定窗口贴哪条边）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Anchor {
+    /// 贴屏幕底部居中（默认：输入框通常在顶部/中部，不会被挡）
+    #[default]
+    Bottom,
+    Center,
+    Top,
+}
+
+impl Anchor {
+    pub fn parse(s: &str) -> Option<Anchor> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bottom" | "down" => Some(Anchor::Bottom),
+            "center" | "middle" => Some(Anchor::Center),
+            "top" | "up" => Some(Anchor::Top),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Anchor::Bottom => "bottom",
+            Anchor::Center => "center",
+            Anchor::Top => "top",
+        }
+    }
+}
+
+/// 清晰度档位：低分屏关闭发光、纯色块、整数像素。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quality {
+    Full,
+    LowRes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -57,9 +93,6 @@ pub struct Point {
 impl Point {
     pub const fn new(x: f32, y: f32) -> Self {
         Point { x, y }
-    }
-    pub fn offset(self, dx: f32, dy: f32) -> Point {
-        Point::new(self.x + dx, self.y + dy)
     }
     pub fn dist(self, other: Point) -> f32 {
         ((self.x - other.x).powi(2) + (self.y - other.y).powi(2)).sqrt()
@@ -87,24 +120,9 @@ impl Rect {
     pub fn center(self) -> Point {
         Point::new(self.x + self.w * 0.5, self.y + self.h * 0.5)
     }
-    pub fn inset(self, dx: f32) -> Rect {
-        Rect::new(
-            self.x + dx,
-            self.y + dx * 0.5,
-            self.w - dx * 2.0,
-            self.h - dx,
-        )
-    }
     pub fn contains(self, p: Point) -> bool {
         p.x >= self.x && p.x <= self.right() && p.y >= self.y && p.y <= self.bottom()
     }
-    pub fn overlaps(self, other: Rect) -> bool {
-        self.x < other.right()
-            && other.x < self.right()
-            && self.y < other.bottom()
-            && other.y < self.bottom()
-    }
-    /// 低分屏整数像素对齐。
     pub fn snap(self) -> Rect {
         Rect::new(
             self.x.round(),
@@ -115,34 +133,12 @@ impl Rect {
     }
 }
 
-/// 断点：宽屏 / 紧凑。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Breakpoint {
-    /// `W / H >= 1.5`：顶部输入框与候选词左右并排。
-    Wide,
-    /// 方屏 / 4:3：顶部两行紧凑堆叠。
-    Compact,
-}
-
-/// 清晰度档位：低分屏关闭发光、纯色块、整数像素。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Quality {
-    Full,
-    LowRes,
-}
-
 /// 花瓣内的一格（十字四格之一）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellGeom {
     pub slot: Slot,
     pub rect: Rect,
     pub center: Point,
-}
-
-impl CellGeom {
-    pub fn font_size(self, u: f32) -> f32 {
-        (self.rect.h * 0.56).max((u * 0.020).max(8.0))
-    }
 }
 
 /// 一个花瓣（8 方向之一）。
@@ -152,7 +148,6 @@ pub struct PetalGeom {
     pub center: Point,
     pub r: f32,
     pub cells: [CellGeom; 4],
-    /// 花瓣中心角（度，N = 0 顺时针）。
     pub angle_deg: f32,
 }
 
@@ -178,138 +173,137 @@ impl WheelGeom {
     }
 }
 
-/// 顶部区域（输入框 + 候选词）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct TopBarGeom {
-    pub input: Rect,
-    pub candidate: Rect,
-    pub stacked: bool,
-    pub font: f32,
-    pub candidate_font: f32,
-}
-
-/// 底部按键提示。
-#[derive(Clone, Debug, PartialEq)]
-pub struct FooterGeom {
-    pub rect: Rect,
-    pub compact: bool,
-    pub font: f32,
-}
-
-/// 完整布局结果。
+/// 布局结果：只有轮盘 + 顶部候选行。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
-    /// 逻辑画布宽（已按旋转交换）。
     pub logical_w: u32,
     pub logical_h: u32,
     pub rotation: Rotation,
-    /// 短边基准 `U`。
+    /// 画布短边（`fit=wheel` 时是窗口短边）。
     pub short: f32,
-    pub breakpoint: Breakpoint,
     pub quality: Quality,
-    pub top: TopBarGeom,
+    pub anchor: Anchor,
     pub wheel: WheelGeom,
-    pub footer: FooterGeom,
+    /// 候选行（轮盘上方，单行；无候选时渲染层不画）。
+    pub candidates: Rect,
+    /// 全部可见内容的外接框（含内边距），`fit=wheel` 时即整块画布。
+    pub content: Rect,
 }
 
 impl Layout {
-    /// 计算布局。`cfg` 提供相对比例（默认即规格值）。
-    pub fn compute(screen_w: u32, screen_h: u32, rotation: Rotation, cfg: &WheelConfig) -> Layout {
+    /// 轮盘外径：`outer_ratio · U`。
+    pub fn wheel_diameter(
+        screen_w: u32,
+        screen_h: u32,
+        rotation: Rotation,
+        cfg: &WheelConfig,
+    ) -> f32 {
         let (lw, lh) = if rotation.swaps_axes() {
             (screen_h.max(1), screen_w.max(1))
         } else {
             (screen_w.max(1), screen_h.max(1))
         };
-        let fw = lw as f32;
-        let fh = lh as f32;
-        let u = fw.min(fh);
+        (cfg.outer_ratio * lw.min(lh) as f32).max(64.0)
+    }
 
-        let breakpoint = if fw / fh >= 1.5 {
-            Breakpoint::Wide
+    /// `fit = wheel` 时的窗口尺寸（轮盘 + 候选行 + 内边距）。
+    pub fn fitted_size(
+        screen_w: u32,
+        screen_h: u32,
+        rotation: Rotation,
+        cfg: &WheelConfig,
+    ) -> (u32, u32) {
+        let d = Self::wheel_diameter(screen_w, screen_h, rotation, cfg);
+        let pad = (0.11 * d).max(12.0);
+        let cand_h = (0.095 * d).max(16.0);
+        let gap = (0.02 * d).max(4.0);
+        let w = d + 2.0 * pad;
+        let h = d + 2.0 * pad + cand_h + gap;
+        ((w.ceil() as u32).max(64), (h.ceil() as u32).max(64))
+    }
+
+    /// 全屏画布布局（`fit = screen`）：轮盘按 `anchor` 摆放。
+    pub fn compute(
+        screen_w: u32,
+        screen_h: u32,
+        rotation: Rotation,
+        cfg: &WheelConfig,
+        anchor: Anchor,
+    ) -> Layout {
+        let d = Self::wheel_diameter(screen_w, screen_h, rotation, cfg);
+        Self::build(screen_w, screen_h, rotation, cfg, d, anchor, screen_h)
+    }
+
+    /// 小窗布局（`fit = wheel`）：画布即窗口，轮盘居中于候选行下方。
+    pub fn fitted(
+        window_w: u32,
+        window_h: u32,
+        rotation: Rotation,
+        cfg: &WheelConfig,
+        diameter: f32,
+        screen_h: u32,
+    ) -> Layout {
+        Self::build(
+            window_w,
+            window_h,
+            rotation,
+            cfg,
+            diameter,
+            Anchor::Bottom,
+            screen_h,
+        )
+    }
+
+    fn build(
+        canvas_w: u32,
+        canvas_h: u32,
+        rotation: Rotation,
+        cfg: &WheelConfig,
+        diameter: f32,
+        anchor: Anchor,
+        screen_h: u32,
+    ) -> Layout {
+        let (cw, ch) = if rotation.swaps_axes() {
+            (canvas_h.max(1), canvas_w.max(1))
         } else {
-            Breakpoint::Compact
+            (canvas_w.max(1), canvas_h.max(1))
         };
-        let quality = if lh <= 480 {
+        let fw = cw as f32;
+        let fh = ch as f32;
+        let u = fw.min(fh);
+        let quality = if screen_h <= 480 {
             Quality::LowRes
         } else {
             Quality::Full
         };
-        let airborne = quality == Quality::LowRes;
 
-        let margin = (0.030 * u).max(6.0);
-        let gap = (0.016 * u).max(4.0);
+        let d = diameter.max(48.0);
+        let outer_r = d * 0.5;
+        let pad = (0.11 * d).max(12.0);
+        let cand_h = (0.095 * d).max(16.0);
+        let gap = (0.02 * d).max(4.0);
 
-        // ── 顶部区域 ──
-        let input_h = match (breakpoint, quality) {
-            (Breakpoint::Wide, Quality::Full) => 0.115 * u,
-            (Breakpoint::Wide, Quality::LowRes) => 0.095 * u,
-            (Breakpoint::Compact, Quality::Full) => 0.095 * u,
-            (Breakpoint::Compact, Quality::LowRes) => 0.082 * u,
-        };
-        let cand_h = match (breakpoint, quality) {
-            (Breakpoint::Wide, _) => input_h,
-            (Breakpoint::Compact, Quality::Full) => 0.085 * u,
-            (Breakpoint::Compact, Quality::LowRes) => 0.072 * u,
-        };
+        // 轮盘中心
+        let center_y = match anchor {
+            Anchor::Bottom => fh - pad - outer_r,
+            Anchor::Center => fh * 0.5,
+            Anchor::Top => pad + cand_h + gap + outer_r,
+        }
+        .clamp(outer_r + pad, (fh - outer_r - pad).max(outer_r + pad));
+        let center = Point::new(fw * 0.5, center_y);
 
-        let (input, candidate, stacked) = match breakpoint {
-            Breakpoint::Wide => {
-                let input_w = (fw * 0.44).min(fw - 2.0 * margin - 4.0 * gap);
-                let input = Rect::new(margin, margin, input_w, input_h);
-                let cand_x = input.right() + gap * 2.0;
-                let cand_w = (fw - margin - cand_x).max(fw * 0.25);
-                let candidate = Rect::new(cand_x, margin, cand_w, cand_h);
-                (input, candidate, false)
-            }
-            Breakpoint::Compact => {
-                let w = fw - 2.0 * margin;
-                let input = Rect::new(margin, margin, w, input_h);
-                let candidate = Rect::new(margin, input.bottom() + gap, w, cand_h);
-                (input, candidate, true)
-            }
-        };
+        // 中心圆直径 = hub_ratio · D
+        let hub_r = (0.5 * cfg.hub_ratio * d).clamp(4.0, outer_r * 0.45);
+        // 8 瓣不重叠上限：petal_r ≤ 0.2767 · outer_r
+        let petal_r = (0.2767 * outer_r).max(6.0);
+        let ring_r = (outer_r - petal_r).max(hub_r + petal_r * 0.15);
 
-        let top_bottom = if stacked {
-            candidate.bottom()
-        } else {
-            input.bottom().max(candidate.bottom())
-        };
-
-        // ── 底部按键提示 ──
-        let footer_h = match (breakpoint, quality) {
-            (_, Quality::LowRes) => (0.062 * u).max(18.0),
-            (Breakpoint::Compact, Quality::Full) => (0.070 * u).max(22.0),
-            (Breakpoint::Wide, Quality::Full) => (0.072 * u).max(22.0),
-        };
-        let footer = FooterGeom {
-            rect: Rect::new(margin, fh - margin - footer_h, fw - 2.0 * margin, footer_h),
-            compact: quality == Quality::LowRes || breakpoint == Breakpoint::Compact,
-            font: (footer_h * 0.46).max(8.0),
-        };
-
-        // ── 轮盘 ──
-        let area_top = top_bottom + gap * 1.5;
-        let area_bottom = footer.rect.y - gap * 1.5;
-        let area_h = (area_bottom - area_top).max(u * 0.30);
-        let area_w = fw - 2.0 * margin;
-        let outer_r = (0.5 * cfg.outer_ratio * u)
-            .min(area_h * 0.5)
-            .min(area_w * 0.5)
-            .max(8.0);
-        let center = Point::new(fw * 0.5, area_top + area_h * 0.5);
-        let hub_r = (0.5 * cfg.hub_ratio * u).min(outer_r * 0.42).max(4.0);
-        // 8 个圆瓣沿圆周排布：圆瓣半径取 0.098·U，则相邻圆心距需 ≥ 2r 才不互相压字。
-        // 花瓣外缘仍然贴住 0.36·U 的轮盘外径，所以圆心环半径 = 外半径 − 花瓣半径。
-        // 相邻圆心距 = 2·ring_r·sin(22.5°) ≥ 2·petal_r  →  petal_r ≤ 0.2767·outer_r
-        let petal_r = (0.098 * u).min(outer_r * 0.2767).max(4.0);
-        let ring_r = (outer_r - petal_r).max(hub_r + petal_r * 0.20);
-
-        // 格子必须完整落在花瓣圆内：最远角点 = offset + 半格宽 ≤ 0.92·petal_r
-        let cell_w = (cfg.cell_w_ratio * u).min(petal_r * 1.50).max(10.0);
-        let cell_h = (cfg.cell_h_ratio * u).min(petal_r * 0.86).max(7.0);
-        let cell_off = (cfg.cell_offset_ratio * u)
+        // 格子在花瓣内成十字：四角必须落在花瓣圆内
+        let cell_w = (cfg.cell_w_ratio * petal_r).max(12.0);
+        let cell_h = (cfg.cell_h_ratio * petal_r).max(8.0);
+        let cell_off = (cfg.cell_offset_ratio * petal_r)
             .min(petal_r * 0.92 - cell_w * 0.5)
-            .max(cell_h * 0.62);
+            .max(cell_h * 0.60);
 
         let mut petals = [PetalGeom {
             lobe: Lobe::N,
@@ -341,19 +335,19 @@ impl Layout {
                 };
                 let c = Point::new(pc.x + dx, pc.y + dy);
                 let mut rect = Rect::new(c.x - cell_w * 0.5, c.y - cell_h * 0.5, cell_w, cell_h);
-                if airborne {
+                if quality == Quality::LowRes {
                     rect = rect.snap();
                 }
-                if let Some(slot_ref) = cells.get_mut(slot.index()) {
-                    *slot_ref = CellGeom {
+                if let Some(target) = cells.get_mut(slot.index()) {
+                    *target = CellGeom {
                         slot,
                         rect,
-                        center: Point::new(rect.center().x, rect.center().y),
+                        center: rect.center(),
                     };
                 }
             }
-            if let Some(slot_ref) = petals.get_mut(lobe.index()) {
-                *slot_ref = PetalGeom {
+            if let Some(target) = petals.get_mut(lobe.index()) {
+                *target = PetalGeom {
                     lobe,
                     center: pc,
                     r: petal_r,
@@ -363,52 +357,45 @@ impl Layout {
             }
         }
 
-        let font = match quality {
-            Quality::Full => (input.h * 0.46).max(12.0),
-            Quality::LowRes => (input.h * 0.50).max(10.0),
-        };
-        let candidate_font = match quality {
-            Quality::Full => (candidate.h * 0.44).max(11.0),
-            Quality::LowRes => (candidate.h * 0.48).max(9.0),
+        let wheel = WheelGeom {
+            center,
+            outer_r,
+            hub_r,
+            ring_r,
+            petals,
         };
 
+        // 候选行：轮盘正上方，单行
+        let cand_w = (d * 0.94).min(fw - 2.0 * pad).max(40.0);
+        let cand_y = (center.y - outer_r - gap - cand_h).max(pad * 0.5);
+        let candidates = Rect::new(center.x - cand_w * 0.5, cand_y, cand_w, cand_h);
+
+        let content = Rect::new(
+            (center.x - outer_r - pad).max(0.0),
+            (candidates.y - pad * 0.4).max(0.0),
+            (d + 2.0 * pad).min(fw),
+            (center.y + outer_r + pad - (candidates.y - pad * 0.4)).min(fh),
+        );
+
         Layout {
-            logical_w: lw,
-            logical_h: lh,
+            logical_w: cw,
+            logical_h: ch,
             rotation,
             short: u,
-            breakpoint,
             quality,
-            top: TopBarGeom {
-                input: if airborne { input.snap() } else { input },
-                candidate: if airborne {
-                    candidate.snap()
-                } else {
-                    candidate
-                },
-                stacked,
-                font,
-                candidate_font,
-            },
-            wheel: WheelGeom {
-                center,
-                outer_r,
-                hub_r,
-                ring_r,
-                petals,
-            },
-            footer,
+            anchor,
+            wheel,
+            candidates,
+            content,
         }
     }
 
-    /// 是否为低分清晰模式（关闭模糊发光）。
     pub fn glow_enabled(&self, cfg: &WheelConfig) -> bool {
         cfg.glow && self.quality == Quality::Full
     }
 
-    /// 命中测试：画面坐标 → (花瓣, 格)；用于触摸/鼠标调试。
+    /// 命中测试：画面坐标 → (花瓣, 格)。
     pub fn hit_test(&self, p: Point) -> Option<(Lobe, Option<Slot>)> {
-        // 先看格
         for petal in self.wheel.petals.iter() {
             for cell in petal.cells.iter() {
                 if cell.rect.contains(p) {
@@ -416,7 +403,6 @@ impl Layout {
                 }
             }
         }
-        // 再看花瓣本体
         for petal in self.wheel.petals.iter() {
             if petal.center.dist(p) <= petal.r {
                 return Some((petal.lobe, None));
@@ -430,58 +416,49 @@ impl Layout {
 mod tests {
     use super::*;
 
-    fn layout(w: u32, h: u32) -> Layout {
-        Layout::compute(w, h, Rotation::R0, &WheelConfig::default())
+    fn cfg() -> WheelConfig {
+        WheelConfig::default()
     }
 
-    fn panel_sizes() -> Vec<(u32, u32)> {
+    fn layout(w: u32, h: u32) -> Layout {
+        Layout::compute(w, h, Rotation::R0, &cfg(), Anchor::Bottom)
+    }
+
+    fn panels() -> Vec<(u32, u32)> {
         vec![(640, 480), (720, 720), (1280, 720), (1280, 800), (960, 544)]
     }
 
     #[test]
-    fn short_side_is_the_only_scale_base() {
-        for (w, h) in panel_sizes() {
+    fn wheel_diameter_follows_short_side() {
+        for (w, h) in panels() {
             let l = layout(w, h);
-            assert_eq!(l.short, w.min(h) as f32);
-            let u = l.short;
-            assert!((l.wheel.outer_r * 2.0 - 0.72 * u).abs() <= 1.0 || l.wheel.outer_r < 0.36 * u);
-            assert!((l.wheel.hub_r * 2.0 - 0.20 * u).abs() <= 1.0 || l.wheel.hub_r < 0.10 * u);
+            let expect = 0.60 * w.min(h) as f32;
+            assert!(
+                (l.wheel.outer_r * 2.0 - expect).abs() < 1.0,
+                "{w}x{h}: {} vs {expect}",
+                l.wheel.outer_r * 2.0
+            );
         }
     }
 
     #[test]
-    fn breakpoints_follow_spec() {
-        assert_eq!(layout(1280, 720).breakpoint, Breakpoint::Wide);
-        assert_eq!(layout(1280, 800).breakpoint, Breakpoint::Wide);
-        assert_eq!(layout(640, 480).breakpoint, Breakpoint::Compact);
-        assert_eq!(layout(720, 720).breakpoint, Breakpoint::Compact);
-        assert!(!layout(1280, 720).top.stacked);
-        assert!(layout(640, 480).top.stacked);
-    }
-
-    #[test]
-    fn low_res_mode_triggers_at_480() {
+    fn low_res_triggers_at_480_and_glow_is_off() {
         assert_eq!(layout(640, 480).quality, Quality::LowRes);
-        assert_eq!(layout(854, 480).quality, Quality::LowRes);
+        assert!(!layout(640, 480).glow_enabled(&cfg()));
         assert_eq!(layout(720, 720).quality, Quality::Full);
-        assert_eq!(layout(1280, 720).quality, Quality::Full);
-        assert!(!layout(640, 480).glow_enabled(&WheelConfig::default()));
-        assert!(layout(1280, 720).glow_enabled(&WheelConfig::default()));
+        assert!(layout(1280, 720).glow_enabled(&cfg()));
     }
 
     #[test]
-    fn eight_petals_with_four_cells_each() {
-        for (w, h) in panel_sizes() {
+    fn eight_petals_four_cells_each() {
+        for (w, h) in panels() {
             let l = layout(w, h);
             assert_eq!(l.wheel.petals.len(), PETAL_COUNT);
-            assert_eq!(l.wheel.petals[0].lobe, Lobe::N);
-            assert_eq!(l.wheel.petals[7].lobe, Lobe::NW);
             for petal in l.wheel.petals.iter() {
                 for (i, cell) in petal.cells.iter().enumerate() {
                     assert_eq!(cell.slot, Slot::ALL[i]);
-                    assert!(cell.rect.w > 6.0 && cell.rect.h > 4.0);
+                    assert!(cell.rect.w > 8.0 && cell.rect.h > 5.0);
                 }
-                // 十字方位：上格在上、下格在下、左格在左、右格在右
                 assert!(petal.cell(Slot::Top).center.y < petal.cell(Slot::Bottom).center.y);
                 assert!(petal.cell(Slot::Left).center.x < petal.cell(Slot::Right).center.x);
             }
@@ -489,50 +466,15 @@ mod tests {
     }
 
     #[test]
-    fn everything_stays_inside_the_screen() {
-        for (w, h) in panel_sizes() {
-            let l = layout(w, h);
-            let screen = Rect::new(0.0, 0.0, w as f32, h as f32);
-            assert!(screen.contains(l.top.input.center()));
-            assert!(screen.contains(l.top.candidate.center()));
-            assert!(screen.contains(l.footer.rect.center()));
-            for petal in l.wheel.petals.iter() {
-                for cell in petal.cells.iter() {
-                    assert!(
-                        cell.rect.x >= 0.0
-                            && cell.rect.y >= 0.0
-                            && cell.rect.right() <= w as f32
-                            && cell.rect.bottom() <= h as f32,
-                        "{w}x{h} 越界: {cell:?}"
-                    );
-                }
-            }
-            // 轮盘不能侵入顶部 / 底部
-            let wheel_top = l.wheel.center.y - l.wheel.outer_r;
-            let wheel_bottom = l.wheel.center.y + l.wheel.outer_r;
-            assert!(
-                wheel_top >= l.top.input.bottom() - 1.0,
-                "{w}x{h} 轮盘压到输入框"
-            );
-            assert!(
-                wheel_bottom <= l.footer.rect.y + 1.0,
-                "{w}x{h} 轮盘压到底栏"
-            );
-        }
-    }
-
-    #[test]
     fn neighbor_petals_do_not_crush_each_other() {
-        for (w, h) in panel_sizes() {
+        for (w, h) in panels() {
             let l = layout(w, h);
             for i in 0..PETAL_COUNT {
                 let a = l.wheel.petals[i].center;
                 let b = l.wheel.petals[(i + 1) % PETAL_COUNT].center;
-                let d = a.dist(b);
                 assert!(
-                    d >= l.wheel.petals[i].r * 1.92,
-                    "{w}x{h} 相邻花瓣过近: d={d:.1} r={:.1}",
-                    l.wheel.petals[i].r
+                    a.dist(b) >= l.wheel.petals[i].r * 1.92,
+                    "{w}x{h} 相邻花瓣过近"
                 );
             }
         }
@@ -540,11 +482,10 @@ mod tests {
 
     #[test]
     fn cells_stay_inside_their_petal() {
-        for (w, h) in panel_sizes() {
+        for (w, h) in panels() {
             let l = layout(w, h);
             for petal in l.wheel.petals.iter() {
                 for cell in petal.cells.iter() {
-                    // 四角都要落在花瓣圆内
                     for (cx, cy) in [
                         (cell.rect.x, cell.rect.y),
                         (cell.rect.right(), cell.rect.y),
@@ -552,11 +493,7 @@ mod tests {
                         (cell.rect.right(), cell.rect.bottom()),
                     ] {
                         let d = petal.center.dist(Point::new(cx, cy));
-                        assert!(
-                            d <= petal.r + 0.5,
-                            "{w}x{h} 格子溢出花瓣: d={d:.1} r={:.1}",
-                            petal.r
-                        );
+                        assert!(d <= petal.r + 0.5, "{w}x{h} 格子溢出花瓣 d={d:.1}");
                     }
                 }
             }
@@ -564,29 +501,61 @@ mod tests {
     }
 
     #[test]
-    fn top_bar_regions_do_not_overlap() {
-        for (w, h) in panel_sizes() {
+    fn everything_stays_inside_the_canvas() {
+        for (w, h) in panels() {
             let l = layout(w, h);
-            assert!(!l.top.input.overlaps(l.top.candidate), "{w}x{h}");
-            assert!(l.top.input.w > 0.0 && l.top.candidate.w > 0.0);
-            if l.top.stacked {
-                assert!(l.top.candidate.y > l.top.input.y);
-            } else {
-                assert!((l.top.candidate.y - l.top.input.y).abs() < 0.01);
+            for petal in l.wheel.petals.iter() {
+                for cell in petal.cells.iter() {
+                    assert!(cell.rect.x >= 0.0 && cell.rect.y >= 0.0);
+                    assert!(cell.rect.right() <= w as f32 && cell.rect.bottom() <= h as f32);
+                }
             }
+            assert!(l.wheel.center.y + l.wheel.outer_r <= h as f32);
+            assert!(l.wheel.center.y - l.wheel.outer_r >= 0.0);
+        }
+    }
+
+    #[test]
+    fn anchor_moves_the_wheel_without_leaving_canvas() {
+        for anchor in [Anchor::Bottom, Anchor::Center, Anchor::Top] {
+            let l = Layout::compute(1280, 720, Rotation::R0, &cfg(), anchor);
+            assert!(l.wheel.center.y + l.wheel.outer_r <= 720.0);
+            assert!(l.wheel.center.y - l.wheel.outer_r >= 0.0);
+            assert!(l.candidates.bottom() <= l.wheel.center.y - l.wheel.outer_r + 0.5);
+        }
+        let bottom = Layout::compute(1280, 720, Rotation::R0, &cfg(), Anchor::Bottom);
+        let top = Layout::compute(1280, 720, Rotation::R0, &cfg(), Anchor::Top);
+        assert!(bottom.wheel.center.y > top.wheel.center.y);
+    }
+
+    #[test]
+    fn fitted_window_only_covers_the_wheel() {
+        for (w, h) in panels() {
+            let (ww, wh) = Layout::fitted_size(w, h, Rotation::R0, &cfg());
+            // 远小于全屏
+            assert!(ww < w && wh < h, "{w}x{h} 窗口 {ww}x{wh} 未收敛");
+            let d = Layout::wheel_diameter(w, h, Rotation::R0, &cfg());
+            let l = Layout::fitted(ww, wh, Rotation::R0, &cfg(), d, h);
+            assert!((l.wheel.outer_r * 2.0 - d).abs() < 1.5);
+            // 轮盘 + 候选行都在窗口内
+            for petal in l.wheel.petals.iter() {
+                for cell in petal.cells.iter() {
+                    assert!(cell.rect.x >= 0.0 && cell.rect.right() <= ww as f32);
+                    assert!(cell.rect.y >= 0.0 && cell.rect.bottom() <= wh as f32);
+                }
+            }
+            assert!(l.candidates.y >= 0.0);
         }
     }
 
     #[test]
     fn rotation_swaps_logical_axes() {
-        let l = Layout::compute(1280, 720, Rotation::R90, &WheelConfig::default());
+        let l = Layout::compute(1280, 720, Rotation::R90, &cfg(), Anchor::Bottom);
         assert_eq!(l.logical_w, 720);
         assert_eq!(l.logical_h, 1280);
-        let l0 = Layout::compute(1280, 720, Rotation::R0, &WheelConfig::default());
+        let l0 = Layout::compute(1280, 720, Rotation::R0, &cfg(), Anchor::Bottom);
         assert_eq!(l0.logical_w, 1280);
         assert_eq!(l0.logical_h, 720);
-        assert!(Rotation::R90.swaps_axes());
-        assert!(!Rotation::R180.swaps_axes());
     }
 
     #[test]
@@ -594,18 +563,17 @@ mod tests {
         let l = layout(1280, 720);
         for petal in l.wheel.petals.iter() {
             for cell in petal.cells.iter() {
-                let hit = l.hit_test(cell.center);
-                assert_eq!(hit, Some((petal.lobe, Some(cell.slot))));
+                assert_eq!(l.hit_test(cell.center), Some((petal.lobe, Some(cell.slot))));
             }
         }
     }
 
     #[test]
     fn tiny_screens_degrade_gracefully() {
-        // 极端小屏（例如 320×240 缩略图）不 panic 且几何有效
         let l = layout(320, 240);
-        assert!(l.wheel.outer_r >= 8.0);
-        assert!(l.wheel.hub_r >= 4.0);
+        assert!(l.wheel.outer_r >= 30.0);
         assert_eq!(l.quality, Quality::LowRes);
+        let (ww, wh) = Layout::fitted_size(320, 240, Rotation::R0, &cfg());
+        assert!(ww >= 64 && wh >= 64);
     }
 }
