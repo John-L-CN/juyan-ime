@@ -225,6 +225,64 @@ impl Drop for GamepadHandle {
     }
 }
 
+/// 一个 evdev 输入设备的摘要（`--list-inputs` 用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputDeviceInfo {
+    pub path: String,
+    pub name: String,
+    pub has_abxy: bool,
+    pub has_stick: bool,
+    pub has_shoulders: bool,
+}
+
+/// 枚举当前可读的输入设备（读不到 /dev/input 时返回空表）。
+pub fn list_inputs() -> Vec<InputDeviceInfo> {
+    use evdev::Key as K;
+    let mut out = Vec::new();
+    for (path, dev) in evdev::enumerate() {
+        let keys = dev.supported_keys();
+        let has = |k: evdev::Key| keys.map(|s| s.contains(k)).unwrap_or(false);
+        let axes = dev.supported_absolute_axes();
+        let has_stick = axes
+            .map(|a| {
+                a.contains(evdev::AbsoluteAxisType::ABS_X)
+                    && a.contains(evdev::AbsoluteAxisType::ABS_Y)
+            })
+            .unwrap_or(false);
+        out.push(InputDeviceInfo {
+            path: path.display().to_string(),
+            name: dev.name().unwrap_or("<unnamed>").to_string(),
+            has_abxy: has(K::BTN_SOUTH)
+                || has(K::BTN_EAST)
+                || has(K::BTN_NORTH)
+                || has(K::BTN_WEST),
+            has_stick,
+            has_shoulders: has(K::BTN_TL) || has(K::BTN_TR),
+        });
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// 打印设备列表（`--list-inputs`）。
+pub fn print_inputs() {
+    let list = list_inputs();
+    if list.is_empty() {
+        println!("没有可读的 /dev/input/event* 设备。");
+        println!("排查：① 手柄是否已配对（bluetoothctl / hid-nintendo）");
+        println!("      ② 当前用户是否在 input 组：sudo usermod -aG input $USER（重新登录）");
+        println!("      ③ 是否装了 udev 规则（见 dist/switch/99-juyan-ime.rules）");
+        return;
+    }
+    println!("{:<24} {:<32} ABXY 摇杆 肩键", "设备", "名称");
+    for d in list {
+        println!(
+            "{:<24} {:<32} {:>4} {:>4} {:>4}",
+            d.path, d.name, d.has_abxy, d.has_stick, d.has_shoulders
+        );
+    }
+}
+
 /// 启动手柄线程。找不到设备时线程会周期重扫（支持热插拔）。
 pub fn spawn(tx: Sender<RawInput>, cfg: &InputConfig, keys: &KeyMap) -> Result<GamepadHandle> {
     let gdb = load_gdb(cfg.gamecontrollerdb.as_deref().map(Path::new));
@@ -258,16 +316,27 @@ fn find_device(explicit: Option<&PathBuf>) -> Option<PathBuf> {
         return Some(p.clone());
     }
     use evdev::Key as K;
+    let mut fallback: Option<PathBuf> = None;
     for (path, dev) in evdev::enumerate() {
-        let has_abxy = dev
-            .supported_keys()
-            .map(|k| k.contains(K::BTN_SOUTH) && k.contains(K::BTN_EAST))
+        let keys = dev.supported_keys();
+        let has = |k: evdev::Key| keys.map(|s| s.contains(k)).unwrap_or(false);
+        let any_abxy =
+            has(K::BTN_SOUTH) || has(K::BTN_EAST) || has(K::BTN_NORTH) || has(K::BTN_WEST);
+        let stick = dev
+            .supported_absolute_axes()
+            .map(|a| {
+                a.contains(evdev::AbsoluteAxisType::ABS_X)
+                    && a.contains(evdev::AbsoluteAxisType::ABS_Y)
+            })
             .unwrap_or(false);
-        if has_abxy {
+        if any_abxy && stick {
             return Some(path);
         }
+        if any_abxy && fallback.is_none() {
+            fallback = Some(path);
+        }
     }
-    None
+    fallback
 }
 
 fn gamepad_loop(
@@ -280,19 +349,37 @@ fn gamepad_loop(
 ) {
     use evdev::Key as K;
 
+    let mut warned = false;
     while !stop.load(Ordering::SeqCst) {
         let path = match find_device(explicit.as_ref()) {
             Some(p) => p,
             None => {
+                if !warned {
+                    eprintln!(
+                        "[input] 未找到可读手柄（/dev/input）。检查：手柄配对、用户是否在 input 组、udev 规则；用 --list-inputs 自查"
+                    );
+                    warned = true;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(800));
                 continue;
             }
         };
 
         let mut device = match evdev::Device::open(&path) {
-            Ok(d) => d,
+            Ok(d) => {
+                eprintln!(
+                    "[input] 手柄已连接：{} ({})",
+                    d.name().unwrap_or("<unnamed>"),
+                    path.display()
+                );
+                warned = false;
+                d
+            }
             Err(err) => {
-                eprintln!("[input] 打开手柄失败（{}）：{err}", path.display());
+                eprintln!(
+                    "[input] 打开手柄失败（{}）：{err}（权限？sudo usermod -aG input $USER）",
+                    path.display()
+                );
                 std::thread::sleep(std::time::Duration::from_millis(800));
                 continue;
             }
@@ -329,6 +416,8 @@ fn gamepad_loop(
             None
         };
 
+        let mut select_down = false;
+        let mut start_down = false;
         loop {
             if stop.load(Ordering::SeqCst) {
                 break;
@@ -344,8 +433,27 @@ fn gamepad_loop(
                 let code = ev.code();
                 match ev.event_type() {
                     evdev::EventType::KEY => {
+                        if ev.value() == 0 {
+                            if code == K::BTN_SELECT.code() {
+                                select_down = false;
+                            } else if code == K::BTN_START.code() {
+                                start_down = false;
+                            }
+                            continue;
+                        }
                         if ev.value() != 1 {
                             continue; // 只处理按下
+                        }
+                        // Select + Start 同时按下 = 退出（无边框叠加层没有关闭按钮）
+                        if code == K::BTN_SELECT.code() {
+                            select_down = true;
+                        } else if code == K::BTN_START.code() {
+                            start_down = true;
+                        }
+                        if select_down && start_down {
+                            eprintln!("[input] Select+Start → 退出");
+                            let _ = tx.send(RawInput::Quit);
+                            return;
                         }
                         if let Some(slot) = map.abxy_slot(code) {
                             if tx.send(RawInput::Cell(slot)).is_err() {

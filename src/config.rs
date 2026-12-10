@@ -201,7 +201,7 @@ impl Default for WheelConfig {
             cell_h_ratio: 0.54,
             cell_offset_ratio: 0.46,
             glow: true,
-            opacity: 0.55,
+            opacity: 0.90,
         }
     }
 }
@@ -548,7 +548,7 @@ mod tests {
         // v0.2：轮盘缩小到 0.60·U、中心圆改为相对轮盘 0.30，默认底部小窗
         assert_eq!(c.wheel.outer_ratio, 0.60);
         assert_eq!(c.wheel.hub_ratio, 0.30);
-        assert_eq!(c.wheel.opacity, 0.55);
+        assert_eq!(c.wheel.opacity, 0.90);
         assert_eq!(c.window.fit, WindowFit::Wheel);
         assert_eq!(c.window.anchor, "bottom");
         assert!(!c.window.decorations);
@@ -576,7 +576,7 @@ mod tests {
         let cfg: Config = toml::from_str(Config::example_toml()).expect("example config");
         cfg.validate().unwrap();
         assert_eq!(cfg.wheel.outer_ratio, 0.60);
-        assert_eq!(cfg.wheel.opacity, 0.55);
+        assert_eq!(cfg.wheel.opacity, 0.90);
         assert_eq!(cfg.input.abxy_layout, AbxyLayout::Xbox);
         assert!(cfg.phrases.iter().any(|p| p == "192.168."));
     }

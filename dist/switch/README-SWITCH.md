@@ -82,13 +82,22 @@ GNOME 下想要自动弹出，最省事的做法是登录时切到 **Ubuntu on X
 > 逐像素真透明需要 ARGB 后端（`wl_shm` ARGB8888 + layer-shell），已在路线图中。
 > 现阶段用「小窗 + 低不透明度」达到不挡输入框的效果。
 
+## 5.1 v0.2.1 实机修复
+
+- **白底看不清** → 默认 `opacity` 提到 0.90，花瓣加深 + 外圈投影，方向标签加深色底片；
+- **花屏** → 窗口改用物理像素创建，每帧整块刷黑，尺寸不符时最近邻贴合；
+- **手柄无反应** → 放宽设备识别、启动即打印设备名/失败原因，新增 `./juyan-ime --list-inputs`；
+- **无法退出** → `Select + Start` 或键盘 `Ctrl + Q`。
+
 ## 6. 排错
 
 | 现象 | 处理 |
 |---|---|
 | `./juyan-ime` 报 glibc 版本错误 | 系统 glibc < 2.34，升级 Ubuntu 或自行编译 |
 | 提示找不到字体 | `sudo apt install fonts-noto-cjk`，或在 `config.toml` 的 `font.path` 指定字体 |
-| 手柄无反应 | 确认 `/dev/input/event*` 可读（见第 2 步 udev 规则），`--grab-input` 需要写权限 |
+| 手柄无反应 | `./juyan-ime --list-inputs` 看设备是否列出；确认 `/dev/input/event*` 可读（见第 2 步 udev 规则），`--grab-input` 需要写权限 |
+| 画面花屏/噪点 | v0.2.1 已修（物理像素 + 整块刷黑 + 最近邻贴合）；若仍有，附上 `--diagnose` 与屏幕缩放设置 |
+| 退出 | `Select + Start` 或 `Ctrl + Q` |
 | 轮盘太大/太小 | 改 `wheel.outer_ratio`（0.45 ~ 0.75） |
 | 想放屏幕中间 | `window.anchor = "center"`，或 `fit = "screen"` 全屏铺开 |
 | 完全透明（无深色底） | 需要 ARGB 后端，暂不支持 |
