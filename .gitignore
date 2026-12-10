@@ -1,0 +1,5 @@
+target/
+*.png
+*.log
+.DS_Store
+/tmp/
